@@ -1,26 +1,6 @@
 
 // main.ts
 import { serveDir } from "jsr:@std/http@1.0.0/file-server";
-
-const kv = await Deno.openKv();
-const clients = new Set<WebSocket>();
-
-async function checkPassword(pass: string) {
-  const msgUint8 = new TextEncoder().encode(pass);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", msgUint8);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-  const dbHash = await kv.get(["admin", "hash"]);
-  if (!dbHash.value) { await kv.set(["admin", "hash"], hashHex); return true; }
-  return hashHex === dbHash.value;
-}
-
-function broadcast(message: string) {
-  for (const client of clients) {
-    if (client.readyState === WebSocket.OPEN) client.send(message);
-  }
-}
-
 const CITIES: Record<string, any> = {
   zhengzhou: {
     name: "郑州",
@@ -1115,16 +1095,12 @@ Deno.serve(async (req) => {
   const forwarded = req.headers.get("x-forwarded-for");
   const ip = forwarded ? forwarded.split(",")[0].trim() : "unknown";
 
-  if (pathname === "/ws") {
+    if (pathname === "/ws") {
     if (req.headers.get("upgrade") !== "websocket") {
       return new Response("Expects WebSocket", { status: 426 });
     }
     const { socket, response } = Deno.upgradeWebSocket(req);
-    socket.onopen = () => clients.add(socket);
-    socket.onclose = () => {
-      clients.delete(socket);
-      handleGameClose(socket);
-    };
+    socket.onclose = () => handleGameClose(socket);
     socket.onmessage = (ev) => handleGameMessage(socket, ev);
     return response;
   }
@@ -1144,77 +1120,9 @@ Deno.serve(async (req) => {
           badges: c.badges && c.badges.length ? c.badges : autoBadges(c)
         };
       }
-      return new Response(JSON.stringify(out), { headers: { "content-type": "application/json" } });
-    }
-
-    if (pathname === "/api/auth" && req.method === "POST") {
-      const body = await req.json();
-      if (await checkPassword(body.password)) {
-        return new Response(JSON.stringify({ success: true }), { headers: { "content-type": "application/json" } });
-      }
-      return new Response(JSON.stringify({ error: "密码错误" }), { status: 401, headers: { "content-type": "application/json" } });
-    }
-
-    if (pathname === "/api/tickets" && req.method === "GET") {
-      const entries = kv.list({ prefix: ["tickets"] });
-      const tickets = [];
-      for await (const entry of entries) tickets.push(entry.value);
-      tickets.sort((a, b) => b.createdAt - a.createdAt);
-      return new Response(JSON.stringify(tickets), { headers: { "content-type": "application/json" } });
-    }
-
-    if (pathname === "/api/tickets" && req.method === "POST") {
-      const rateLimitKey = ["ratelimit", ip];
-      const rateLimit = await kv.get(rateLimitKey);
-      if (rateLimit.value) {
-        const lastTime = rateLimit.value as number;
-        const timeDiff = Date.now() - lastTime;
-        if (timeDiff < 60000) {
-          const remaining = Math.ceil((60000 - timeDiff) / 1000);
-          return new Response(JSON.stringify({ error: `提交太频繁，请 ${remaining} 秒后再试` }), { status: 429, headers: { "content-type": "application/json" } });
-        }
-      }
-      const body = await req.json();
-      if (!body.type || !body.content) {
-        return new Response(JSON.stringify({ error: "参数不完整" }), { status: 400 });
-      }
-      const ticket = {
-        id: crypto.randomUUID(),
-        type: body.type,
-        content: body.content.substring(0, 500),
-        status: "待处理",
-        ip: ip,
-        createdAt: Date.now()
-      };
-      await kv.set(["tickets", ticket.id], ticket);
-      await kv.set(rateLimitKey, Date.now(), { expireIn: 300000 });
-      broadcast(JSON.stringify({ type: "update_tickets" }));
-      return new Response(JSON.stringify({ success: true, ticket }), { headers: { "content-type": "application/json" } });
-    }
-
-    if (pathname === "/api/tickets/status" && req.method === "POST") {
-      const body = await req.json();
-      if (!(await checkPassword(body.password))) {
-        return new Response(JSON.stringify({ error: "管理密码错误" }), { status: 401, headers: { "content-type": "application/json" } });
-      }
-      const ticketData = await kv.get(["tickets", body.id]);
-      if (!ticketData.value) {
-        return new Response(JSON.stringify({ error: "工单不存在" }), { status: 404, headers: { "content-type": "application/json" } });
-      }
-      const updatedTicket = { ...ticketData.value, status: body.status };
-      await kv.set(["tickets", body.id], updatedTicket);
-      broadcast(JSON.stringify({ type: "update_tickets" }));
-      return new Response(JSON.stringify({ success: true }), { headers: { "content-type": "application/json" } });
-    }
-
-    if (pathname === "/api/tickets/delete" && req.method === "POST") {
-      const body = await req.json();
-      if (!(await checkPassword(body.password))) {
-        return new Response(JSON.stringify({ error: "管理密码错误" }), { status: 401, headers: { "content-type": "application/json" } });
-      }
-      await kv.delete(["tickets", body.id]);
-      broadcast(JSON.stringify({ type: "update_tickets" }));
-      return new Response(JSON.stringify({ success: true }), { headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify(out), {
+        headers: { "content-type": "application/json" }
+      });
     }
   }
 
